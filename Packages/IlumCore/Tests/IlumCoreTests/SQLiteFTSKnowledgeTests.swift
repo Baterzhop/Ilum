@@ -26,6 +26,28 @@ final class SQLiteFTSKnowledgeTests: XCTestCase {
         XCTAssertEqual(hits.first?.displayName, "service-manual.pdf")
     }
 
+    func testUnrelatedChatQuestionDoesNotRetrieveStopWordMatches() async throws {
+        let store = try SQLiteKnowledgeStore(url: temporaryURL("stop-words.sqlite3"))
+        let document = makeDocument(source: "fixture", name: "tower.pdf")
+        let chunk = KnowledgeChunk(documentID: document.id, ordinal: 0,
+            pageStart: 1, pageEnd: 1, text: "ILUM SECOND ACCEPTANCE FIXTURE. The fictional tower code is ORANGE-72.")
+        try await store.replaceDocument(document, chunks: [chunk])
+        let lexical = LexicalKnowledgeRetriever(store: store)
+        for query in ["What was the control number mentioned earlier in this chat? Reply in English, one sentence.",
+                      "What is it?", "der die das", "az és a", "що це є"] {
+            let sqliteHits = try await store.search(query, maxHits: 5)
+            let lexicalHits = try await lexical.search(query, maxHits: 5)
+            XCTAssertTrue(sqliteHits.isEmpty, query)
+            XCTAssertTrue(lexicalHits.isEmpty, query)
+        }
+        for query in ["What is the fictional tower code?", "ORANGE-72", "Was ist der tower code?"] {
+            let sqliteHits = try await store.search(query, maxHits: 5)
+            let lexicalHits = try await lexical.search(query, maxHits: 5)
+            XCTAssertEqual(sqliteHits.first?.chunkID, chunk.id, query)
+            XCTAssertEqual(lexicalHits.first?.chunkID, chunk.id, query)
+        }
+    }
+
     func testReingestionDoesNotLeaveStaleSparseText() async throws {
         let url = temporaryURL("replace.sqlite3")
         let store = try SQLiteKnowledgeStore(url: url)
