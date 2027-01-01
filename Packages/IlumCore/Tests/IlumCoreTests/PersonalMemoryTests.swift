@@ -96,6 +96,35 @@ final class PersonalMemoryTests: XCTestCase {
         XCTAssertEqual(results.first?.id, exact.id)
     }
 
+    func testForgetReportsWhetherARecordWasDeleted() async throws {
+        let store = try SQLitePersonalMemoryStore(url: temporaryURL("forget.sqlite3"))
+        let kept = try await store.remember(content: "Keep this", kind: .note)
+        let removed = try await store.remember(content: "Remove this", kind: .note)
+        let tool = MemoryForgetTool(store: store)
+
+        let missingInput = MemoryForgetInput(id: UUID())
+        let missing = try await tool.execute(missingInput)
+        XCTAssertFalse(missing.deleted)
+        XCTAssertEqual(tool.warnings(for: missingInput, output: missing).map(\.code), ["memory_not_found"])
+
+        let input = MemoryForgetInput(id: removed.id)
+        let output = try await tool.execute(input)
+        XCTAssertTrue(output.deleted)
+        XCTAssertTrue(tool.warnings(for: input, output: output).isEmpty)
+        let remaining = try await store.list(limit: 10)
+        XCTAssertEqual(remaining.map(\.id), [kept.id])
+    }
+
+    func testRememberApprovalShowsKindAndTags() throws {
+        let store = try SQLitePersonalMemoryStore(url: temporaryURL("card.sqlite3"))
+        let request = try MemoryRememberTool(store: store).permissionRequest(
+            for: MemoryRememberInput(content: "Visible text", kind: .goal, tags: ["first", "second"])
+        )
+        XCTAssertTrue(request.reason.contains("Visible text"))
+        XCTAssertTrue(request.reason.contains("goal"))
+        XCTAssertTrue(request.reason.contains("first, second"))
+    }
+
     private func temporaryURL(_ name: String) -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("ilum-memory-tests-\(UUID().uuidString)", isDirectory: true)

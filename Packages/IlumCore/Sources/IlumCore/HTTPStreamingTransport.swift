@@ -22,6 +22,11 @@ public protocol HTTPStreamingTransport: Sendable {
 
 /// Uses data delegates on both macOS and Linux; data(for:) would buffer the whole answer.
 public struct URLSessionStreamingTransport: HTTPStreamingTransport {
+    /// Total lifetime of one streamed answer. This is deliberately much longer than
+    /// the per-request idle timeout: a slow local model that is still producing
+    /// tokens must not be cut off. The user can always press Stop.
+    static let maximumResponseSeconds: TimeInterval = 1_800
+
     public init() {}
     public func open(_ request: URLRequest) -> HTTPEventStream {
         let delegate = StreamingDelegate()
@@ -47,7 +52,7 @@ private final class StreamingDelegate: NSObject, URLSessionDataDelegate, @unchec
         lock.lock()
         self.continuation = continuation
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForResource = 120
+        configuration.timeoutIntervalForResource = URLSessionStreamingTransport.maximumResponseSeconds
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)

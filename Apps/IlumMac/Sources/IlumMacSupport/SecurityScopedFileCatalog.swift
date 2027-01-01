@@ -70,10 +70,8 @@ public final class SecurityScopedFileCatalog: UserFileAccessBroker, @unchecked S
             catch { throw UserFileAccessError.resourceUnavailable(resourceID) }
             defer { try? handle.close() }
             let raw = try handle.read(upToCount: maxBytes + 1) ?? Data()
-            let truncated = raw.count > maxBytes
-            let data = truncated ? Data(raw.prefix(maxBytes)) : raw
-            guard let content = String(data: data, encoding: .utf8) else { throw UserFileAccessError.notUTF8 }
-            return UserFileTextRead(descriptor: descriptor, content: content, byteCount: data.count, truncated: truncated)
+            let read = try BoundedUTF8.decode(raw, maxBytes: maxBytes)
+            return UserFileTextRead(descriptor: descriptor, content: read.content, byteCount: read.byteCount, truncated: read.truncated)
         }
     }
 

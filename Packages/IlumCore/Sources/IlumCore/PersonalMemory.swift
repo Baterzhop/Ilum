@@ -44,7 +44,9 @@ public protocol PersonalMemoryStore: Sendable {
         tags: [String],
         importance: Double
     ) async throws -> PersonalMemoryRecord
-    func forget(id: UUID) async throws
+    /// Returns false when no record with this ID exists.
+    @discardableResult
+    func forget(id: UUID) async throws -> Bool
     func search(_ query: String, limit: Int) async throws -> [PersonalMemoryRecord]
     func list(limit: Int) async throws -> [PersonalMemoryRecord]
 }
@@ -142,7 +144,8 @@ public actor SQLitePersonalMemoryStore: PersonalMemoryStore {
         return record
     }
 
-    public func forget(id: UUID) async throws {
+    @discardableResult
+    public func forget(id: UUID) async throws -> Bool {
         let db = connection.raw
         var statement: OpaquePointer?
         try prepare(db, sql: "DELETE FROM personal_memories WHERE id = ?1;", statement: &statement)
@@ -151,6 +154,7 @@ public actor SQLitePersonalMemoryStore: PersonalMemoryStore {
         guard sqlite3_step(statement) == SQLITE_DONE else {
             throw PersonalMemoryError.executionFailed(errorMessage(db))
         }
+        return sqlite3_changes(db) > 0
     }
 
     public func search(_ query: String, limit: Int = 8) async throws -> [PersonalMemoryRecord] {
@@ -419,10 +423,14 @@ public struct MemoryRememberTool: Tool {
     public init(store: any PersonalMemoryStore) { self.store = store }
     public func resource(for input: MemoryRememberInput) throws -> ResourceScope { .appData("personal-memory") }
     public func permissionRequest(for input: MemoryRememberInput) throws -> PermissionRequest {
-        PermissionRequest(
+        // Show everything that will be persisted, not only the main text.
+        var reason = "Save this information to Ilum's durable personal memory: \(input.content)"
+        reason += "\nKind: \((input.kind ?? .fact).rawValue)"
+        if let tags = input.tags, !tags.isEmpty { reason += "\nTags: \(tags.joined(separator: ", "))" }
+        return PermissionRequest(
             capability: Self.descriptor.capability,
             resource: .appData("personal-memory"),
-            reason: "Save this information to Ilum's durable personal memory: \(input.content)",
+            reason: reason,
             resourceDisplayName: "Personal Memory"
         )
     }
@@ -444,7 +452,9 @@ public struct MemoryForgetInput: Codable, Equatable, Sendable {
 
 public struct MemoryForgetOutput: Codable, Equatable, Sendable {
     public let forgottenID: UUID
-    public init(forgottenID: UUID) { self.forgottenID = forgottenID }
+    /// False when the requested ID did not exist, so nothing was removed.
+    public let deleted: Bool
+    public init(forgottenID: UUID, deleted: Bool) { self.forgottenID = forgottenID; self.deleted = deleted }
 }
 
 public struct MemoryForgetTool: Tool {
@@ -476,7 +486,10 @@ public struct MemoryForgetTool: Tool {
         )
     }
     public func execute(_ input: MemoryForgetInput) async throws -> MemoryForgetOutput {
-        try await store.forget(id: input.id)
-        return MemoryForgetOutput(forgottenID: input.id)
+        let deleted = try await store.forget(id: input.id)
+        return MemoryForgetOutput(forgottenID: input.id, deleted: deleted)
+    }
+    public func warnings(for input: MemoryForgetInput, output: MemoryForgetOutput) -> [ToolWarning] {
+        output.deleted ? [] : [ToolWarning(code: "memory_not_found", message: "No personal memory has this ID. Nothing was deleted.")]
     }
 }
