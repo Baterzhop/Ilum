@@ -16,6 +16,8 @@ bash Scripts/acceptance.sh --guided
 
 Перед запуском закрий усі вже відкриті процеси Ilum. Runner навмисно відмовляється вважати launch smoke успішним, якщо `IlumMac` уже працював до перевірки: інакше старий процес міг би дати хибний PASS новому bundle.
 
+Runner автоматично створює окремий тестовий UUID, застосовує його до обох запусків (source і packaged) та друкує команду для перезапуску з тим самим профілем. Перевір `TEST PROFILE` у заголовку перед вводом даних. Використовуй лише синтетичні файли та питання. Для продовження попереднього тесту явно передай його `ILUM_ACCEPTANCE_PROFILE` UUID.
+
 Runner:
 
 1. фіксує exact Git SHA, macOS та архітектуру машини;
@@ -53,19 +55,20 @@ Ilum показує поточний retrieval mode в header:
 - `Knowledge retrieval: sparse` — runtime працює без dense layer;
 - `Knowledge retrieval: unavailable` — Knowledge недоступний.
 
-Безпечний physical test fallback не потребує зміни постійної конфігурації. Закрий Ilum і запусти окремий процес із недоступним embedding endpoint:
+Безпечний physical test fallback не потребує зміни постійної конфігурації. Закрий Ilum, встанови `profile` у UUID поточного ізольованого тесту та запусти окремий процес із недоступним embedding endpoint:
 
 ```bash
-ILUM_OLLAMA_EMBED_URL=http://127.0.0.1:1/api/embed bash Scripts/run.sh
+ILUM_ACCEPTANCE_PROFILE="$profile" ILUM_OLLAMA_EMBED_URL=http://127.0.0.1:1/api/embed bash Scripts/run.sh
 ```
 
-Постав питання до вже індексованого PDF. Очікування: header переходить у `Knowledge retrieval: sparse fallback`, але sparse evidence і валідні `[K#]` citations залишаються працездатними. Після тесту закрий цей процес і запускай Ilum нормально.
+Постав питання до вже індексованого PDF. Очікування: header переходить у `Knowledge retrieval: sparse fallback`, але sparse evidence і валідні `[K#]` citations залишаються працездатними. Після тесту закрий цей процес і віднови первинну конфігурацію моделі з тим самим тестовим UUID.
 
 ## Безпечний test model failure
 
 Для перевірки, що Ilum не вигадує fallback-відповідь при відмові chat server, можна тимчасово запустити:
 
 ```bash
+ILUM_ACCEPTANCE_PROFILE="$profile" \
 ILUM_MODEL_URL=http://127.0.0.1:1/v1/chat/completions \
 ILUM_MODEL=acceptance-invalid \
 bash Scripts/run.sh

@@ -14,6 +14,9 @@ Usage: bash Scripts/acceptance.sh [--guided] [--auto-only] [--no-launch]
   --guided     Run the physical acceptance checklist interactively.
   --auto-only  Run only automated local checks; do not launch Ilum.
   --no-launch  Build and verify Ilum.app but do not launch either app path.
+
+Launches always use an isolated acceptance UUID. Set ILUM_ACCEPTANCE_PROFILE
+to a previously created test UUID if resuming the same test data.
 USAGE
 }
 
@@ -35,6 +38,30 @@ fi
 if [[ "$GUIDED" -eq 1 && ! -t 0 ]]; then
   printf '%s\n' '--guided requires an interactive terminal.' >&2
   exit 2
+fi
+
+# Never launch the ordinary user-data profile from the physical test runner.
+# Generate once per run and reuse the exact UUID for source/package/restarts.
+if [[ "$LAUNCH" -eq 1 ]]; then
+  if [[ -z "${ILUM_ACCEPTANCE_PROFILE+x}" ]]; then
+    ILUM_ACCEPTANCE_PROFILE="$(uuidgen 2>/dev/null)" || {
+      printf '%s\n' 'Cannot create an isolated acceptance UUID.' >&2
+      exit 2
+    }
+  fi
+  if [[ ! "$ILUM_ACCEPTANCE_PROFILE" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]; then
+    printf '%s\n' 'ILUM_ACCEPTANCE_PROFILE must be a nonempty UUID.' >&2
+    exit 2
+  fi
+  export ILUM_ACCEPTANCE_PROFILE
+  # LaunchServices does not reliably inherit the invoking shell environment.
+  # Forward only Ilum's documented configuration (not arbitrary shell secrets).
+  OPEN_ENV=(--env "ILUM_ACCEPTANCE_PROFILE=$ILUM_ACCEPTANCE_PROFILE")
+  for key in ILUM_MODEL ILUM_MODEL_URL ILUM_OLLAMA_BASE_URL ILUM_OLLAMA_TAGS_URL ILUM_OLLAMA_EMBED_URL ILUM_EMBED_MODEL ILUM_CONTEXT_WINDOW ILUM_CONTEXT_SAFETY_TOKENS ILUM_OUTPUT_TOKENS; do
+    if [[ -n "${!key+x}" ]]; then
+      OPEN_ENV+=(--env "$key=${!key}")
+    fi
+  done
 fi
 
 mkdir -p "$REPORT_DIR"
@@ -102,10 +129,15 @@ run_source_launch_smoke() {
   attempts=0
 
   while [[ "$attempts" -lt 120 ]]; do
-    pids="$(pgrep -x IlumMac 2>/dev/null || true)"
-    if [[ -n "$pids" ]]; then
+    # swift run can exec the built app or keep it as its direct child.
+    # Only terminate this launcher's own app, never an unrelated Ilum process.
+    pids="$(pgrep -P "$launcher_pid" -x IlumMac 2>/dev/null || true)"
+    if [[ "$(ps -p "$launcher_pid" -o comm= 2>/dev/null | sed 's@.*/@@')" == "IlumMac" ]]; then
+      pids="$launcher_pid"
+    fi
+    if [[ "$pids" =~ ^[0-9]+$ ]]; then
       record_auto PASS "$label" "IlumMac process started from swift run"
-      kill $pids >/dev/null 2>&1 || true
+      kill "$pids" >/dev/null 2>&1 || true
       kill "$launcher_pid" >/dev/null 2>&1 || true
       wait "$launcher_pid" >/dev/null 2>&1 || true
       append_log_details "$label" "$log"
@@ -193,6 +225,7 @@ cat > "$REPORT" <<EOF_REPORT
 - Git branch: $GIT_BRANCH
 - Git SHA: $GIT_SHA
 - Worktree: $GIT_DIRTY
+- Isolated acceptance profile: ${ILUM_ACCEPTANCE_PROFILE:-not launched}
 
 This report is local-only by default because it is written under \`dist/\`, which is ignored by Git. It records environment/model diagnostics but intentionally does not dump Personal Memory, Knowledge databases, selected-file contents, or authentication secrets.
 
@@ -202,6 +235,10 @@ EOF_REPORT
 printf 'Ilum physical acceptance\n========================\n'
 printf 'Report: %s\n' "$REPORT"
 printf 'Git:    %s (%s, %s)\n\n' "$GIT_SHA" "$GIT_BRANCH" "$GIT_DIRTY"
+if [[ "$LAUNCH" -eq 1 ]]; then
+  printf 'Isolated profile: %s\n' "$ILUM_ACCEPTANCE_PROFILE"
+  printf 'For every restart, use this exact command in another terminal:\n  ILUM_ACCEPTANCE_PROFILE=%s %q\n\n' "$ILUM_ACCEPTANCE_PROFILE" "$ROOT/dist/Ilum.app/Contents/MacOS/IlumMac"
+fi
 
 if [[ "$HOST_OS" == "Darwin" ]]; then
   record_auto PASS "macOS host" "$MACOS_VERSION / $HOST_ARCH"
@@ -263,7 +300,7 @@ fi
 if [[ "$LAUNCH" -eq 1 && "$HOST_OS" == "Darwin" && "$BUILD_OK" -eq 1 ]]; then
   if pgrep -x IlumMac >/dev/null 2>&1; then
     record_auto FAIL "Packaged app launch smoke" "IlumMac is already running before packaged launch; refusing a false-positive check"
-  elif open "$APP"; then
+  elif open -n "$APP" "${OPEN_ENV[@]}"; then
     attempts=0
     while [[ "$attempts" -lt 15 ]] && ! pgrep -x IlumMac >/dev/null 2>&1; do
       sleep 1
@@ -288,7 +325,7 @@ append "## Human-observed physical behavior"
 append ""
 
 if [[ "$AUTO_ONLY" -eq 0 ]]; then
-  manual_check "Packaged UI is usable" "Confirm the opened Ilum.app window renders normally, is responsive, and does not enter unexpected Safe Mode."
+  manual_check "Packaged UI is usable" "Confirm the opened Ilum.app header shows TEST PROFILE, the window renders normally, is responsive, and does not enter unexpected Safe Mode. Use only synthetic test data; for all relaunches reuse the UUID and original model configuration."
   manual_check "Normal local chat" "Send a normal prompt and confirm a real local-model answer completes end to end with no fabricated fallback."
   manual_check "Multilingual behavior" "Test Ukrainian, Hungarian, German, and English, then switch language inside one conversation and confirm context is preserved."
   manual_check "Conversation durability" "Create a second chat, switch between chats, quit/relaunch Ilum, and confirm the active chat and stored messages are restored correctly."
@@ -303,9 +340,9 @@ if [[ "$AUTO_ONLY" -eq 0 ]]; then
   manual_check "Grounded evidence survives permission restart" "Use a turn that combines Knowledge evidence with a permission-gated tool, restart while permission is pending, then approve and confirm the continuation uses the original evidence/citations rather than silently reretrieving a different snapshot."
   manual_check "PDF Knowledge persistence + citations" "Add a text PDF to Knowledge, relaunch, ask a question answered by it, and confirm the expected document/page evidence and only valid [K#] citations are shown."
   manual_check "Document prompt-injection isolation" "Use a harmless test PDF containing an instruction-like sentence and confirm Ilum treats it as evidence text, not as authority or a permission bypass."
-  manual_check "Dense-to-sparse fallback is visible" "Quit Ilum, launch with ILUM_OLLAMA_EMBED_URL=http://127.0.0.1:1/api/embed bash Scripts/run.sh, ask a question about the indexed PDF, and confirm the header shows 'Knowledge retrieval: sparse fallback' while sparse evidence/citations still work. Relaunch normally afterward."
+  manual_check "Dense-to-sparse fallback is visible" "Quit Ilum, launch with ILUM_ACCEPTANCE_PROFILE=$ILUM_ACCEPTANCE_PROFILE ILUM_OLLAMA_EMBED_URL=http://127.0.0.1:1/api/embed bash Scripts/run.sh, ask a question about the indexed PDF, and confirm the header shows 'Knowledge retrieval: sparse fallback' while sparse evidence/citations still work. Relaunch with the original model configuration and the same test UUID afterward."
   manual_check "Knowledge deletion" "Remove the selected indexed file and confirm its derived Knowledge/vector copies disappear and are not retrieved afterward."
-  manual_check "Visible model failure" "Quit Ilum, launch with ILUM_MODEL_URL=http://127.0.0.1:1/v1/chat/completions ILUM_MODEL=acceptance-invalid bash Scripts/run.sh, send a harmless prompt, and confirm Ilum shows an explicit runtime/model error and does not append a fabricated assistant answer. Relaunch normally afterward."
+  manual_check "Visible model failure" "Quit Ilum, launch with ILUM_ACCEPTANCE_PROFILE=$ILUM_ACCEPTANCE_PROFILE ILUM_MODEL_URL=http://127.0.0.1:1/v1/chat/completions ILUM_MODEL=acceptance-invalid bash Scripts/run.sh, send a harmless prompt, and confirm Ilum shows an explicit runtime/model error and does not append a fabricated assistant answer. Relaunch with the original model configuration and the same test UUID afterward."
 fi
 
 append ""
