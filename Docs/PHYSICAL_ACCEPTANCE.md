@@ -174,7 +174,7 @@ On a build containing native Ollama streaming, use the default endpoint or expli
 
 ## Isolated acceptance profile (developer opt-in)
 
-For a machine that already has Ilum data, choose a new UUID and pass `ILUM_ACCEPTANCE_PROFILE` to the application process. The test profile stores databases and registered file bookmarks under `~/Library/Application Support/IlumAcceptance/<uuid>` and uses a separate preferences suite. The normal `Ilum` directory and ordinary preferences are not migrated into that profile. A malformed UUID, symlink, or unmarked existing profile fails closed. Use the same UUID for restart checks; use only synthetic documents and conversations.
+For a machine that already has Ilum data, choose a new UUID and pass `ILUM_ACCEPTANCE_PROFILE` to the application process. The test profile stores databases and registered file bookmarks under `~/Library/Application Support/IlumAcceptance/<uuid>` and uses a separate preferences suite. The normal `Ilum` directory and Ilum-owned preferences are not migrated into that profile. Because this test still uses the real app bundle identity, macOS may persist ordinary system-managed window geometry or recent open-panel location in its usual preferences domain; that is not an Ilum data-profile migration. The separate suite is for application-owned state. A malformed UUID, symlink, or unmarked existing profile fails closed. Use the same UUID for restart checks; use only synthetic documents and conversations.
 
 ```bash
 profile="$(uuidgen)"
