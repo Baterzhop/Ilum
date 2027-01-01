@@ -399,6 +399,10 @@ final class IlumAppModel: ObservableObject {
     }
 
     private func bootstrap() async {
+        // Block sends and runtime reconfiguration until startup finishes: model
+        // discovery awaits the network after the stores are already available.
+        isSending = true
+        defer { isSending = false }
         guard let applicationSupport = FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
@@ -483,17 +487,31 @@ final class IlumAppModel: ObservableObject {
 
             do {
                 try configureRuntime(store: openedStore, broker: broker)
+                var restoreFailed = false
                 if let runtime {
-                    if let restored = try await runtime.loadConversation(id: conversationID) {
-                        messages = restored.messages
-                    }
-                    if let pending = try await runtime.restorePendingPermission(conversationID: conversationID) {
-                        pendingApproval = pending
-                        messages = pending.conversation.messages
+                    do {
+                        if let restored = try await runtime.loadConversation(id: conversationID) {
+                            messages = restored.messages
+                        }
+                        if let pending = try await runtime.restorePendingPermission(conversationID: conversationID) {
+                            pendingApproval = pending
+                            messages = pending.conversation.messages
+                        }
+                    } catch let error as SQLiteStoreError {
+                        throw error
+                    } catch {
+                        // One unrestorable pending action (for example its tool or
+                        // file is no longer available) stays blocked in its own
+                        // conversation; it must not disable the whole app.
+                        restoreFailed = true
+                        messages = try await openedStore.loadConversation(id: conversationID)?.messages ?? []
+                        lastError = "The pending action in this conversation could not be restored: \(error)"
                     }
                 }
                 await refreshConversationList()
-                if pendingApproval != nil {
+                if restoreFailed {
+                    status = "Pending action unavailable — start a new chat"
+                } else if pendingApproval != nil {
                     status = "Permission required — restored"
                 } else {
                     status = fileCatalog == nil ? "Ready — file access disabled" : "Ready"
@@ -703,7 +721,8 @@ final class IlumAppModel: ObservableObject {
             contextProvider: contextProvider,
             pendingExecutionStore: store
         )
-        pendingApproval = nil
+        // Keep pendingApproval: indexing can finish while a turn is waiting for a
+        // decision, and the new runtime reloads that action from durable storage.
     }
 
     private func refreshKnowledgeRetrievalStatus() async {
