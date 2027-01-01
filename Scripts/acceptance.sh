@@ -320,7 +320,7 @@ append "- Manual skipped/unverified: $MANUAL_SKIPS"
 OVERALL="INCOMPLETE"
 if [[ "$AUTO_FAILURES" -gt 0 || "$MANUAL_FAILURES" -gt 0 ]]; then
   OVERALL="FAIL"
-elif [[ "$GUIDED" -eq 1 && "$MANUAL_TOTAL" -gt 0 && "$MANUAL_PASSES" -eq "$MANUAL_TOTAL" ]]; then
+elif [[ "$GUIDED" -eq 1 && "$LAUNCH" -eq 1 && "$MANUAL_TOTAL" -gt 0 && "$MANUAL_PASSES" -eq "$MANUAL_TOTAL" ]]; then
   OVERALL="PASS"
 fi
 append "- Overall: **$OVERALL**"
