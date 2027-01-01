@@ -167,3 +167,14 @@ On a build containing native Ollama streaming, use the default endpoint or expli
 - Compare elapsed/first-text diagnostics on the same model with short and long chats.
   Delta writes reduce database mutations, but reading/comparing a snapshot and context
   packing remain linear in history size. No target-Mac speedup is claimed by CI.
+
+## Isolated acceptance profile (developer opt-in)
+
+For a machine that already has Ilum data, choose a new UUID and pass `ILUM_ACCEPTANCE_PROFILE` to the application process. The test profile stores databases and registered file bookmarks under `~/Library/Application Support/IlumAcceptance/<uuid>` and uses a separate preferences suite. The normal `Ilum` directory and ordinary preferences are not migrated into that profile. A malformed UUID, symlink, or unmarked existing profile fails closed. Use the same UUID for restart checks; use only synthetic documents and conversations.
+
+```bash
+profile="$(uuidgen)"
+ILUM_ACCEPTANCE_PROFILE="$profile" dist/Ilum.app/Contents/MacOS/IlumMac
+```
+
+Confirm the header says `Ilum — TEST PROFILE` before entering test data. Keep the UUID for the complete acceptance session. This opt-in profile does not make a local inspection equivalent to a full guided release PASS; launch and observe the exact proposed release build and complete the physical checklist.

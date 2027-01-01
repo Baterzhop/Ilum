@@ -34,7 +34,7 @@ struct ContentView: View {
     private var header: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Ilum")
+                Text(model.isAcceptanceProfile ? "Ilum — TEST PROFILE" : "Ilum")
                     .font(.headline)
                 Text(model.status)
                     .font(.caption)

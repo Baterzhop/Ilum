@@ -49,7 +49,10 @@ final class IlumAppModel: ObservableObject {
     @Published private(set) var isRefreshingModels = false
     @Published private(set) var usesOllamaCatalog = false
     @Published private(set) var lastPerformance: GenerationPerformance?
-    private let modelPreferences = ModelPreferences()
+    @Published private(set) var isAcceptanceProfile = false
+    private let dataProfile: IlumDataProfile?
+    private let preferences: UserDefaults?
+    private let modelPreferences: ModelPreferences?
     private var measurementStart: ContinuousClock.Instant?
     private var conversationID: UUID
     private var activeGenerationTask: Task<Void, Never>?
@@ -59,17 +62,31 @@ final class IlumAppModel: ObservableObject {
     }
 
     init() {
-        let defaults = UserDefaults.standard
-        thinkingMode = defaults.string(forKey: "ilum.thinkingMode").flatMap(OllamaThinkingMode.init(rawValue:)) ?? .fast
-        if let stored = defaults.string(forKey: "ilum.activeConversationID"),
-           let parsed = UUID(uuidString: stored) {
-            conversationID = parsed
-        } else {
-            let newID = UUID()
-            conversationID = newID
-            defaults.set(newID.uuidString, forKey: "ilum.activeConversationID")
+        conversationID = UUID()
+        do {
+            guard let applicationSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+                throw IlumDataProfile.ProfileError.unsafeDirectory
+            }
+            let profile = try IlumDataProfile.resolve(environment: ProcessInfo.processInfo.environment, applicationSupport: applicationSupport)
+            let defaults = try profile.makeDefaults()
+            dataProfile = profile
+            preferences = defaults
+            modelPreferences = ModelPreferences(defaults: defaults)
+            isAcceptanceProfile = profile.acceptanceID != nil
+            thinkingMode = defaults.string(forKey: "ilum.thinkingMode").flatMap(OllamaThinkingMode.init(rawValue:)) ?? .fast
+            if let stored = defaults.string(forKey: "ilum.activeConversationID"), let parsed = UUID(uuidString: stored) {
+                conversationID = parsed
+            } else {
+                defaults.set(conversationID.uuidString, forKey: "ilum.activeConversationID")
+            }
+            Task { await bootstrap() }
+        } catch {
+            // Fail closed rather than fall back to the real Ilum preferences/data.
+            dataProfile = nil
+            preferences = nil
+            modelPreferences = nil
+            enterSafeMode("Acceptance profile unavailable: \(error)")
         }
-        Task { await bootstrap() }
     }
 
     func isActiveConversation(_ summary: ConversationSummary) -> Bool {
@@ -158,7 +175,7 @@ final class IlumAppModel: ObservableObject {
         thinkingMode = mode
         do {
             try configureRuntime(store: store, broker: fileCatalog)
-            UserDefaults.standard.set(mode.rawValue, forKey: "ilum.thinkingMode")
+            preferences?.set(mode.rawValue, forKey: "ilum.thinkingMode")
         } catch {
             thinkingMode = previous
             lastError = String(describing: error)
@@ -403,15 +420,12 @@ final class IlumAppModel: ObservableObject {
         // discovery awaits the network after the stores are already available.
         isSending = true
         defer { isSending = false }
-        guard let applicationSupport = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first else {
-            enterSafeMode("Application Support directory is unavailable.")
+        guard let dataProfile else {
+            enterSafeMode("Application Support directory or acceptance profile is unavailable.")
             return
         }
 
-        let root = applicationSupport.appendingPathComponent("Ilum", isDirectory: true)
+        let root = dataProfile.storageDirectory
         let databaseURL = root.appendingPathComponent("ilum.sqlite3")
 
         switch StorageBootstrap.openSQLite(at: databaseURL) {
@@ -567,7 +581,7 @@ final class IlumAppModel: ObservableObject {
 
     private func applyModelSelection(_ candidates: [LocalModelDescriptor]) {
         availableChatModels = candidates
-        let savedName = modelPreferences.model(for: modelEndpoint)
+        let savedName = modelPreferences?.model(for: modelEndpoint)
         if let selection = OllamaModelCatalog.selectChatModel(from: candidates, savedName: savedName) {
             modelName = selection.name
             let reason = selection.source == .saved ? "your selection" : (savedName == nil ? "automatic · smaller model first" : "saved model missing · automatic selection")
@@ -587,7 +601,7 @@ final class IlumAppModel: ObservableObject {
         modelName = name
         do {
             try configureRuntime(store: store, broker: fileCatalog)
-            modelPreferences.setModel(name, for: modelEndpoint)
+            modelPreferences?.setModel(name, for: modelEndpoint)
             modelStatus = "Model: \(name) — your selection"
             lastError = nil
             lastPerformance = nil
@@ -783,7 +797,7 @@ final class IlumAppModel: ObservableObject {
 
     private func activateConversation(_ id: UUID) {
         conversationID = id
-        UserDefaults.standard.set(id.uuidString, forKey: "ilum.activeConversationID")
+        preferences?.set(id.uuidString, forKey: "ilum.activeConversationID")
     }
 
     private func refreshConversationList() async {
