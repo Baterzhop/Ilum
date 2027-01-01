@@ -156,3 +156,7 @@ bash Scripts/acceptance.sh --guided
 The runner records the exact Git SHA and writes a local Markdown evidence report under `dist/acceptance/`. `Overall: PASS` is required before the v1 Draft PR is considered ready to merge.
 
 See [Architecture](Docs/ARCHITECTURE.md), [Status](Docs/STATUS.md), [Physical acceptance](Docs/PHYSICAL_ACCEPTANCE.md), [Український опис](Docs/README_UA.md), and [Magyar leírás](Docs/README_HU.md).
+
+## License
+
+Original Ilum software and documentation are available under the [MIT License](LICENSE), subject to the [third-party materials and dependency notices](THIRD_PARTY_NOTICES.md).

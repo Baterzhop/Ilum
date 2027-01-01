@@ -35,4 +35,4 @@ done
 
 For release changes, follow [the physical macOS acceptance guide](Docs/PHYSICAL_ACCEPTANCE.md). CI alone does not establish real-machine acceptance; do not claim a physical PASS or notarized distribution unless verified. A release must have matching commit SHA, CI evidence, and a real-machine report.
 
-The repository's licensing decision is pending. Do not assume permission to redistribute source or submit contributions containing code you do not have the right to share.
+Review [the MIT license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). Do not submit contributions containing code or material that you do not have the right to share.
