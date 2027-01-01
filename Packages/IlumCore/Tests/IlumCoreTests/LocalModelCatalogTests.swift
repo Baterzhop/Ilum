@@ -30,6 +30,8 @@ final class LocalModelCatalogTests: XCTestCase {
         let cases: [(name: String, metadata: [String: Any], expected: Bool)] = [
             ("template-forced", ["template": forced], true),
             ("template-switchable", ["template": switchable], false),
+            ("template-instruct-history-only", ["template": "{% if message.role == 'assistant' %}{{ '<|im_start|>' + message.role + '\\n<think>\\n' + reasoning_content + '</think>' }}{% endif %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\\n' }}{% endif %}"], false),
+            ("metadata-switchable-overrides-template", ["template": forced, "thinking": ["values": [false, true]]], false),
             ("jinja-switchable", ["template": "{% if enable_thinking is false %}<think></think>{% endif %}"], false),
             ("metadata-forced", ["template": "{{ .Prompt }}", "thinking": ["values": [true], "default": true]], true),
             ("metadata-switchable", ["template": "{{ .Prompt }}", "renderer": "qwen3.5", "thinking": ["values": [false, true], "default": true]], false),

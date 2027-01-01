@@ -266,8 +266,9 @@ private struct ModelMetadata: Decodable, Sendable {
     }
 
     var alwaysThinks: Bool {
-        if let thinkingValues, thinkingValues.contains(.bool(true)), !thinkingValues.contains(.bool(false)) {
-            return true
+        if let thinkingValues {
+            if thinkingValues.contains(.bool(false)) { return false }
+            if thinkingValues.contains(.bool(true)) { return true }
         }
         return templateForcesThinking
     }
@@ -276,8 +277,13 @@ private struct ModelMetadata: Decodable, Sendable {
     /// a `<think>` block in the prompt and never read the request's think setting.
     private var templateForcesThinking: Bool {
         guard capabilities.contains("thinking"), (renderer ?? "").isEmpty,
-              let template, template.contains("<think>") else { return false }
-        return !Self.readsThinkSetting(template)
+              let template else { return false }
+        // A tag inside assistant-history rendering is not evidence that the
+        // next generation starts in thinking mode. Instruct 2507 uses exactly
+        // that history format. Require the literal Qwen generation prefix.
+        let opensGenerationThinking = template.contains("<|im_start|>assistant\n<think>")
+            || template.contains("<|im_start|>assistant\\n<think>")
+        return opensGenerationThinking && !Self.readsThinkSetting(template)
     }
 
     private static func readsThinkSetting(_ template: String) -> Bool {

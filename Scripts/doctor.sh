@@ -117,11 +117,15 @@ def always_thinks(model):
             info = json.load(response)
         thinking = info.get('thinking')
         values = (thinking.get('values') if isinstance(thinking, dict) else None) or []
-        if True in values and False not in values:
+        if any(value is False for value in values):
+            return False
+        if any(value is True for value in values):
             return True
         template = info.get('template') or ''
+        opens_generation_thinking = ('<|im_start|>assistant\n<think>' in template
+                                     or '<|im_start|>assistant\\n<think>' in template)
         return ('thinking' in (info.get('capabilities') or []) and not info.get('renderer')
-                and '<think>' in template and 'enable_thinking' not in template
+                and opens_generation_thinking and 'enable_thinking' not in template
                 and not re.search(r'\.Think(?![A-Za-z0-9_])', template))
     except Exception:
         return False
