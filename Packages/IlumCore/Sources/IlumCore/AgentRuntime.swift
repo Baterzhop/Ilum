@@ -134,6 +134,7 @@ public actor AgentRuntime {
                     success,
                     call: pending.call,
                     in: pending.conversation,
+                    groundedContext: pending.groundedContext,
                     resolvingPendingID: pending.id
                 )
                 pendingExecutions.removeValue(forKey: pending.id)
@@ -298,7 +299,7 @@ public actor AgentRuntime {
                     groundedContext: groundedContext
                 )
             case .success(let success):
-                let updated = try await persistToolSuccess(success, call: call, in: conversation)
+                let updated = try await persistToolSuccess(success, call: call, in: conversation, groundedContext: groundedContext)
                 return try await continueRun(
                     conversation: updated,
                     conversationID: conversationID,
@@ -391,9 +392,10 @@ public actor AgentRuntime {
         _ success: ToolExecutionSuccess,
         call: ToolCall,
         in conversation: Conversation,
+        groundedContext: GroundedContext?,
         resolvingPendingID: UUID? = nil
     ) async throws -> Conversation {
-        let event = ToolHistoryEvent(
+        let complete = ToolHistoryEvent(
             status: .success,
             callID: call.id,
             providerCallID: call.providerCallID,
@@ -406,7 +408,45 @@ public actor AgentRuntime {
             detail: nil,
             assistantContext: call.assistantContext
         )
+        let event = try await fitToContext(complete, in: conversation, groundedContext: groundedContext)
         return try await appendToolEvent(event, to: conversation, resolvingPendingID: resolvingPendingID)
+    }
+
+    /// Limits an oversized file result before it is persisted, using the same
+    /// provider-aware costs as the next model request. An event that cannot be
+    /// limited is returned unchanged, so `continueRun` still reports the overflow.
+    private func fitToContext(
+        _ event: ToolHistoryEvent,
+        in conversation: Conversation,
+        groundedContext: GroundedContext?
+    ) async throws -> ToolHistoryEvent {
+        let tools = await toolRuntime?.descriptors() ?? []
+        // Older turns are dropped by packing and never cause an overflow.
+        let activeStart = conversation.messages.lastIndex { $0.role == .user } ?? 0
+        let active = conversation.messages.enumerated()
+            .filter { $0.offset >= activeStart || $0.element.role == .system }
+            .map(\.element)
+        let policy = contextBudgetManager.policy
+        let available = policy.contextWindow - policy.reservedOutputTokens - policy.safetyMarginTokens
+
+        func fits(_ candidate: ToolHistoryEvent, leaving spare: Int) throws -> Bool {
+            let content = String(decoding: try JSONEncoder().encode(candidate), as: UTF8.self)
+            let report = try contextBudgetManager.pack(request: ModelRequest(
+                messages: active + [ChatMessage(role: .tool, content: content)],
+                availableTools: tools, groundedContext: groundedContext,
+                maxOutputTokens: policy.reservedOutputTokens, contextWindow: policy.contextWindow
+            ), model: model).report
+            return report.fits && report.estimatedInputTokens + spare <= available
+        }
+
+        if try fits(event, leaving: 0) { return event }
+        // Prefer leaving room for another tool step in the same turn.
+        for spare in [policy.contextWindow / 8, 0] {
+            if let limited = try BoundedToolResult.shrink(event, fits: { try fits($0, leaving: spare) }) {
+                return limited
+            }
+        }
+        return event
     }
 
     private func persistToolDenial(
