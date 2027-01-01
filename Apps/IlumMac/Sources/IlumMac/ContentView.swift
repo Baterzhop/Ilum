@@ -22,6 +22,9 @@ struct ContentView: View {
             if let pending = model.pendingApproval {
                 Divider()
                 permissionPanel(pending)
+            } else if let action = model.unavailableAction {
+                Divider()
+                unavailableActionPanel(action)
             }
             Divider()
             composer
@@ -315,6 +318,26 @@ struct ContentView: View {
         .background(.quaternary.opacity(0.35))
     }
 
+    private func unavailableActionPanel(_ action: UnavailablePendingAction) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("This pending action is no longer available")
+                .font(.headline)
+            Text("Tool: \(action.toolName)@\(action.toolVersion)")
+                .font(.subheadline)
+            Text(action.reason)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            Text("It cannot be allowed. Discard it to continue this conversation without running it.")
+                .font(.caption)
+            Button("Discard action") { model.discardUnavailableAction() }
+                .disabled(model.isSending)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(.quaternary.opacity(0.35))
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if model.usesOllamaCatalog && !model.modelSelectionLocked {
@@ -390,7 +413,7 @@ struct ContentView: View {
                 TextField("Message Ilum…", text: $model.draft, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(1...6)
-                    .disabled(model.isSafeMode || model.isSending || model.pendingApproval != nil)
+                    .disabled(model.isSafeMode || model.isSending || model.pendingApproval != nil || model.unavailableAction != nil)
                     .onSubmit { model.send() }
 
                 if model.canStopGeneration {
@@ -405,6 +428,7 @@ struct ContentView: View {
                             model.isSafeMode ||
                             model.isSending ||
                             model.pendingApproval != nil ||
+                            model.unavailableAction != nil ||
                             model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         )
                 }

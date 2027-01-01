@@ -16,6 +16,8 @@ final class IlumAppModel: ObservableObject {
     @Published var knowledgeRetrievalDetail: String?
     @Published var lastError: String?
     @Published var pendingApproval: PendingToolApproval?
+    /// A stored action of the active conversation that can only be discarded.
+    @Published private(set) var unavailableAction: UnavailablePendingAction?
     @Published var selectedFiles: [UserFileDescriptor] = []
     @Published var knowledgeDocuments: [KnowledgeDocument] = []
     @Published var lastCitations: [KnowledgeCitation] = []
@@ -140,8 +142,13 @@ final class IlumAppModel: ObservableObject {
                     await refreshConversationList()
                 }
             } catch {
-                status = "Conversation load failed"
+                // The selected conversation is already active: never leave the
+                // previous conversation's messages on screen under its identity.
+                pendingApproval = nil
+                messages = (try? await store?.loadConversation(id: summary.id))?.messages ?? []
                 lastError = String(describing: error)
+                status = "Conversation load failed"
+                await refreshUnavailableAction(runtime: runtime)
             }
         }
     }
@@ -149,7 +156,7 @@ final class IlumAppModel: ObservableObject {
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isSending, !isSafeMode, pendingApproval == nil,
-              let runtime else { return }
+              unavailableAction == nil, let runtime else { return }
         draft = ""
         startGeneration(runtime: runtime, action: .send(text), initialStatus: "Preparing…")
     }
@@ -168,6 +175,12 @@ final class IlumAppModel: ObservableObject {
     func deny() {
         guard let pendingApproval, let runtime, !isSending else { return }
         startGeneration(runtime: runtime, action: .deny(pendingApproval.id), initialStatus: "Continuing without the action…")
+    }
+
+    /// Records a denial for the exact stored action; its tool never runs.
+    func discardUnavailableAction() {
+        guard let unavailableAction, let runtime, !isSending else { return }
+        startGeneration(runtime: runtime, action: .deny(unavailableAction.id), initialStatus: "Continuing without the action…")
     }
 
     func setThinkingMode(_ mode: OllamaThinkingMode) {
@@ -244,6 +257,7 @@ final class IlumAppModel: ObservableObject {
         case .retrievingKnowledge: status = "Searching Knowledge…"
         case .modelStarted:
             pendingApproval = nil
+            unavailableAction = nil
             streamingText = ""
             status = "Waiting for model…"
         case .model(.thinking): status = "Model is thinking…"
@@ -408,13 +422,19 @@ final class IlumAppModel: ObservableObject {
         lastError = String(describing: error)
         lastCitations = []
         status = "Runtime error"
-        if let restored = try? await runtime.loadConversation(id: conversationID) {
-            messages = restored.messages
+        if let stored = try? await store?.loadConversation(id: conversationID) {
+            messages = stored.messages
         }
         pendingApproval = try? await runtime.restorePendingPermission(conversationID: conversationID)
         if let pendingApproval { messages = pendingApproval.conversation.messages }
+        await refreshUnavailableAction(runtime: runtime)
         await refreshKnowledgeRetrievalStatus()
         await refreshConversationList()
+    }
+
+    private func refreshUnavailableAction(runtime: AgentRuntime) async {
+        unavailableAction = try? await runtime.unavailablePendingAction(conversationID: conversationID)
+        if unavailableAction != nil { status = "Pending action unavailable — discard it to continue" }
     }
 
     private func bootstrap() async {
@@ -517,15 +537,18 @@ final class IlumAppModel: ObservableObject {
                         throw error
                     } catch {
                         // One unrestorable pending action (for example its tool or
-                        // file is no longer available) stays blocked in its own
-                        // conversation; it must not disable the whole app.
+                        // file is no longer available) blocks only its own
+                        // conversation, where the user can discard it.
                         restoreFailed = true
                         messages = try await openedStore.loadConversation(id: conversationID)?.messages ?? []
                         lastError = "The pending action in this conversation could not be restored: \(error)"
+                        await refreshUnavailableAction(runtime: runtime)
                     }
                 }
                 await refreshConversationList()
-                if restoreFailed {
+                if unavailableAction != nil {
+                    status = "Pending action unavailable — discard it to continue"
+                } else if restoreFailed {
                     status = "Pending action unavailable — start a new chat"
                 } else if pendingApproval != nil {
                     status = "Permission required — restored"
@@ -826,6 +849,7 @@ final class IlumAppModel: ObservableObject {
 
     private func activateConversation(_ id: UUID) {
         conversationID = id
+        unavailableAction = nil
         preferences?.set(id.uuidString, forKey: "ilum.activeConversationID")
     }
 
@@ -843,6 +867,7 @@ final class IlumAppModel: ObservableObject {
         activeGenerationTask = nil
         runtime = nil
         pendingApproval = nil
+        unavailableAction = nil
         knowledgeEngine = nil
         hybridRetriever = nil
         memoryStore = nil

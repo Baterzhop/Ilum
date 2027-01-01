@@ -169,6 +169,16 @@ public struct PendingToolApproval: Identifiable, Equatable, Sendable {
     }
 }
 
+/// A stored pending action whose live permission check fails. Deliberately has
+/// no `PermissionRequest`, so it can be shown and discarded but never approved.
+public struct UnavailablePendingAction: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let conversation: Conversation
+    public let toolName: String
+    public let toolVersion: String
+    public let reason: String
+}
+
 public enum RuntimeOutcome: Sendable {
     case completed(RuntimeResponse)
     case permissionRequired(PendingToolApproval)

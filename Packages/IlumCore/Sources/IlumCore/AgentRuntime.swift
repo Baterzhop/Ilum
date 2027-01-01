@@ -228,6 +228,30 @@ public actor AgentRuntime {
         return approval(for: snapshot, permission: livePermission)
     }
 
+    /// Describes a stored pending action that can no longer be restored, for
+    /// example because its file or tool version is gone. It carries no permission
+    /// and cannot be approved; `denyPermission` with its ID is the only way out.
+    /// Returns nil when nothing is pending or the action can still be restored.
+    public func unavailablePendingAction(conversationID: UUID) async throws -> UnavailablePendingAction? {
+        let inMemory = pendingExecutions.values.first { $0.conversationID == conversationID }
+        let durable = inMemory == nil
+            ? try await pendingStore?.loadPendingExecution(conversationID: conversationID) : nil
+        guard let snapshot = inMemory ?? durable else { return nil }
+        try validate(snapshot)
+        do {
+            _ = try await validatedPermission(for: snapshot)
+            return nil
+        } catch {
+            return UnavailablePendingAction(
+                id: snapshot.id,
+                conversation: snapshot.conversation,
+                toolName: snapshot.call.name,
+                toolVersion: snapshot.call.version,
+                reason: String(describing: error)
+            )
+        }
+    }
+
     private func continueRun(
         conversation: Conversation,
         conversationID: UUID,
