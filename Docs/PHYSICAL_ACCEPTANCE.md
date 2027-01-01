@@ -50,6 +50,7 @@ bash Scripts/acceptance.sh --no-launch
 
 Ilum показує поточний retrieval mode в header:
 
+- `Knowledge retrieval: awaiting search` — runtime щойно перебудовано; доступність dense retrieval ще не перевірена поточним пошуком;
 - `Knowledge retrieval: hybrid` — dense + sparse retrieval доступні;
 - `Knowledge retrieval: sparse fallback` — dense query embedding зламався/недоступний, але Knowledge продовжує працювати через sparse retrieval;
 - `Knowledge retrieval: sparse` — runtime працює без dense layer;

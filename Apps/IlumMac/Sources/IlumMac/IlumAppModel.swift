@@ -696,7 +696,9 @@ final class IlumAppModel: ObservableObject {
                 embeddings: OllamaEmbeddingProvider(timeout: 3)
             )
             hybridRetriever = hybrid
-            knowledgeRetrievalStatus = "Knowledge retrieval: hybrid"
+            // The configured retriever may have no dense vectors or an offline
+            // embedding endpoint. A newly created instance has not searched yet.
+            knowledgeRetrievalStatus = "Knowledge retrieval: awaiting search"
             knowledgeRetrievalDetail = nil
             contextProvider = KnowledgeModelContextProvider(retriever: hybrid)
         } else if let knowledgeStore {
