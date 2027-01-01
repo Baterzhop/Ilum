@@ -23,6 +23,36 @@ final class LocalModelCatalogTests: XCTestCase {
         XCTAssertEqual(paths.filter { $0 == "/api/show" }.count, 4)
     }
 
+    func testModelsThatCannotDisableThinkingAreDetected() async throws {
+        // Template endings as published for qwen3:4b (thinking-only) and qwen3:8b (switchable).
+        let forced = "{{ if (and $.IsThinkSet .Thinking) }}<think>{{ .Thinking }}</think>{{ end }}<|im_start|>assistant\n<think>\n"
+        let switchable = "{{ if (and $.IsThinkSet .Thinking) }}<think>{{ .Thinking }}</think>{{ end }}{{ if and $.IsThinkSet (not $.Think) -}}<think>\n\n</think>{{ end }}"
+        let cases: [(name: String, metadata: [String: Any], expected: Bool)] = [
+            ("template-forced", ["template": forced], true),
+            ("template-switchable", ["template": switchable], false),
+            ("jinja-switchable", ["template": "{% if enable_thinking is false %}<think></think>{% endif %}"], false),
+            ("metadata-forced", ["template": "{{ .Prompt }}", "thinking": ["values": [true], "default": true]], true),
+            ("metadata-switchable", ["template": "{{ .Prompt }}", "renderer": "qwen3.5", "thinking": ["values": [false, true], "default": true]], false),
+            ("built-in-renderer", ["template": forced, "renderer": "qwen3.5"], false),
+            ("levels-only", ["template": "{{ .Prompt }}", "thinking": ["values": ["low", "medium", "high"], "default": "medium"]], false),
+            ("malformed-metadata", ["template": "{{ .Prompt }}", "thinking": "unexpected"], false)
+        ]
+        var responses: [String: String] = [:]
+        for item in cases {
+            var body = item.metadata
+            body["capabilities"] = ["completion", "tools", "thinking"]
+            responses[item.name] = String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
+        }
+        let catalog = OllamaModelCatalog(transport: CapabilityHTTPTransport(responses: responses))
+        let models = try await catalog.toolCapableModels()
+        XCTAssertEqual(models.count, cases.count)
+        for item in cases {
+            XCTAssertEqual(models.first { $0.name == item.name }?.alwaysThinks, item.expected, item.name)
+            let direct = try await catalog.alwaysThinks(item.name)
+            XCTAssertEqual(direct, item.expected, item.name)
+        }
+    }
+
     func testMissingCapabilitiesCannotSilentlyBecomeAnAutomaticChatModel() async throws {
         let catalog = OllamaModelCatalog(transport: CapabilityHTTPTransport(responses: ["unknown": "{}"]))
         do { _ = try await catalog.toolCapableModels(); XCTFail("Must not guess capability from size") }

@@ -29,6 +29,8 @@ final class IlumAppModel: ObservableObject {
     @Published var generationStartedAt: Date?
     @Published private(set) var thinkingMode = OllamaThinkingMode.fast
     @Published private(set) var supportsThinkingControl = false
+    /// The selected model cannot turn reasoning off, so Fast has no effect on it.
+    @Published private(set) var modelAlwaysThinks = false
 
     private var runtime: AgentRuntime?
     private var store: SQLiteConversationStore?
@@ -169,7 +171,7 @@ final class IlumAppModel: ObservableObject {
     }
 
     func setThinkingMode(_ mode: OllamaThinkingMode) {
-        guard supportsThinkingControl, !isSending, pendingApproval == nil,
+        guard supportsThinkingControl, !modelAlwaysThinks, !isSending, pendingApproval == nil,
               let store, let fileCatalog else { return }
         let previous = thinkingMode
         thinkingMode = mode
@@ -194,7 +196,7 @@ final class IlumAppModel: ObservableObject {
         streamingText = ""
         generationStartedAt = Date()
         measurementStart = .now
-        lastPerformance = GenerationPerformance(model: modelName ?? "unavailable", mode: supportsThinkingControl ? thinkingMode.rawValue : "server default")
+        lastPerformance = GenerationPerformance(model: modelName ?? "unavailable", mode: responseModeLabel)
         status = initialStatus
         let activeID = conversationID
 
@@ -548,8 +550,12 @@ final class IlumAppModel: ObservableObject {
         usesOllamaCatalog = supportsThinkingControl || modelEndpoint.port == 11434 || environment["ILUM_OLLAMA_TAGS_URL"] != nil
         if let selection = OllamaModelCatalog.selectChatModel(from: [], configuredName: environment["ILUM_MODEL"]) {
             modelName = selection.name
-            modelStatus = "Model: \(selection.name) — set by ILUM_MODEL"
             modelSelectionLocked = true
+            if supportsThinkingControl {
+                // Best effort: an explicitly configured model is used even if it cannot be inspected.
+                modelAlwaysThinks = (try? await modelCatalog().alwaysThinks(selection.name)) ?? false
+            }
+            modelStatus = "Model: \(selection.name) — set by ILUM_MODEL" + alwaysThinksNote
             return
         }
         if !usesOllamaCatalog {
@@ -569,13 +575,26 @@ final class IlumAppModel: ObservableObject {
         }
     }
 
-    private func loadModelCandidates() async throws -> [LocalModelDescriptor] {
+    private var responseModeLabel: String {
+        guard supportsThinkingControl else { return "server default" }
+        return modelAlwaysThinks ? "thinking (always on)" : thinkingMode.rawValue
+    }
+
+    private var alwaysThinksNote: String {
+        modelAlwaysThinks ? " · always reasons, Fast has no effect" : ""
+    }
+
+    private func modelCatalog() -> OllamaModelCatalog {
         var catalogURL = URLComponents(url: modelEndpoint, resolvingAgainstBaseURL: false)
         catalogURL?.path = "/api/tags"
         catalogURL?.query = nil
         catalogURL?.fragment = nil
         let override = ProcessInfo.processInfo.environment["ILUM_OLLAMA_TAGS_URL"].flatMap(URL.init(string:))
-        let installed = try await OllamaModelCatalog(endpoint: override ?? catalogURL?.url).toolCapableModels()
+        return OllamaModelCatalog(endpoint: override ?? catalogURL?.url)
+    }
+
+    private func loadModelCandidates() async throws -> [LocalModelDescriptor] {
+        let installed = try await modelCatalog().toolCapableModels()
         return OllamaModelCatalog.chatCandidates(from: installed)
     }
 
@@ -584,10 +603,12 @@ final class IlumAppModel: ObservableObject {
         let savedName = modelPreferences?.model(for: modelEndpoint)
         if let selection = OllamaModelCatalog.selectChatModel(from: candidates, savedName: savedName) {
             modelName = selection.name
+            modelAlwaysThinks = candidates.first { $0.name == selection.name }?.alwaysThinks ?? false
             let reason = selection.source == .saved ? "your selection" : (savedName == nil ? "automatic · smaller model first" : "saved model missing · automatic selection")
-            modelStatus = "Model: \(selection.name) — \(reason)"
+            modelStatus = "Model: \(selection.name) — \(reason)" + alwaysThinksNote
         } else {
             modelName = nil
+            modelAlwaysThinks = false
             modelStatus = "No model with chat + tools — install one or set ILUM_MODEL"
         }
     }
@@ -598,15 +619,18 @@ final class IlumAppModel: ObservableObject {
               availableChatModels.contains(where: { $0.name == name }),
               let store, let fileCatalog else { return }
         let previous = modelName
+        let previousAlwaysThinks = modelAlwaysThinks
         modelName = name
+        modelAlwaysThinks = availableChatModels.first { $0.name == name }?.alwaysThinks ?? false
         do {
             try configureRuntime(store: store, broker: fileCatalog)
             modelPreferences?.setModel(name, for: modelEndpoint)
-            modelStatus = "Model: \(name) — your selection"
+            modelStatus = "Model: \(name) — your selection" + alwaysThinksNote
             lastError = nil
             lastPerformance = nil
         } catch {
             modelName = previous
+            modelAlwaysThinks = previousAlwaysThinks
             lastError = String(describing: error)
         }
     }
@@ -624,11 +648,13 @@ final class IlumAppModel: ObservableObject {
                 let candidates = try await loadModelCandidates()
                 let previousName = modelName
                 let previousStatus = modelStatus
+                let previousAlwaysThinks = modelAlwaysThinks
                 let previousCandidates = availableChatModels
                 applyModelSelection(candidates)
                 do { try configureRuntime(store: store, broker: fileCatalog) }
                 catch {
                     modelName = previousName; modelStatus = previousStatus; availableChatModels = previousCandidates
+                    modelAlwaysThinks = previousAlwaysThinks
                     throw error
                 }
                 lastPerformance = nil
@@ -719,7 +745,8 @@ final class IlumAppModel: ObservableObject {
             if supportsThinkingControl {
                 provider = OllamaChatProvider(
                     endpoint: modelEndpoint, model: modelName,
-                    thinkingMode: thinkingMode, systemPrompt: makeSystemPrompt()
+                    thinkingMode: thinkingMode, modelAlwaysThinks: modelAlwaysThinks,
+                    systemPrompt: makeSystemPrompt()
                 )
             } else {
                 provider = OpenAICompatibleProvider(

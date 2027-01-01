@@ -19,6 +19,9 @@ public struct OllamaChatProvider: ModelProvider, Sendable {
     public let endpoint: URL
     public let model: String
     public let thinkingMode: OllamaThinkingMode
+    /// Set for models that reason regardless of the request. Asking them not to
+    /// makes Ollama return the reasoning as ordinary answer text.
+    public let modelAlwaysThinks: Bool
     private let systemPrompt: String
     private let transport: any HTTPStreamingTransport
 
@@ -26,10 +29,12 @@ public struct OllamaChatProvider: ModelProvider, Sendable {
         endpoint: URL = URL(string: "http://127.0.0.1:11434/api/chat")!,
         model: String,
         thinkingMode: OllamaThinkingMode = .fast,
+        modelAlwaysThinks: Bool = false,
         systemPrompt: String = "You are Ilum, a precise local personal AI assistant.",
         transport: any HTTPStreamingTransport = URLSessionStreamingTransport()
     ) {
         self.endpoint = endpoint; self.model = model; self.thinkingMode = thinkingMode
+        self.modelAlwaysThinks = modelAlwaysThinks
         self.systemPrompt = systemPrompt; self.transport = transport
     }
 
@@ -52,7 +57,7 @@ public struct OllamaChatProvider: ModelProvider, Sendable {
         ).map { try OllamaMessage($0) }
         let body = OllamaRequest(
             model: model, messages: messages, stream: true,
-            think: thinkingMode.value(for: model),
+            think: modelAlwaysThinks ? .bool(true) : thinkingMode.value(for: model),
             tools: request.availableTools.isEmpty ? nil : request.availableTools.map(ModelMessageBuilder.makeToolDefinition),
             options: .init(numPredict: request.maxOutputTokens, numContext: request.contextWindow)
         )

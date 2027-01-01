@@ -336,7 +336,12 @@ struct ContentView: View {
                 .disabled(model.isSending || model.pendingApproval != nil || model.isSafeMode || model.indexingResourceID != nil)
             }
             HStack {
-                if model.supportsThinkingControl {
+                if model.supportsThinkingControl && model.modelAlwaysThinks {
+                    Text("Response mode: Thinking (always on)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help("This model reasons before every answer and cannot turn it off. Choose another model for Fast answers.")
+                } else if model.supportsThinkingControl {
                     Picker("Response mode", selection: Binding(
                         get: { model.thinkingMode }, set: { model.setThinkingMode($0) }
                     )) {

@@ -105,6 +105,25 @@ final class OllamaStreamingTests: XCTestCase {
         XCTAssertNil(try payload(transport.requests()[0])["think"])
     }
 
+    func testModelThatAlwaysThinksIsNeverAskedToStopSoReasoningStaysOutOfTheAnswer() async throws {
+        let source = """
+        {"message":{"thinking":"private trace"},"done":false}
+        {"message":{"content":"ILUM_OK"},"done":true,"done_reason":"stop"}
+        """
+        for mode in OllamaThinkingMode.allCases {
+            let transport = ScriptedStreamTransport([[Data(source.utf8)]])
+            let recorder = ProgressRecorder()
+            let turn = try await OllamaChatProvider(
+                model: "qwen3:4b", thinkingMode: mode, modelAlwaysThinks: true, transport: transport
+            ).respond(to: ModelRequest(messages: []), onProgress: { await recorder.record($0) })
+            XCTAssertEqual(try payload(transport.requests()[0])["think"] as? Bool, true)
+            guard case .final("ILUM_OK") = turn else { return XCTFail("Reasoning must not reach the answer") }
+            let events = await recorder.values()
+            let visible = events.filter { if case .metrics = $0 { return false }; return true }
+            XCTAssertEqual(visible, [.thinking, .textDelta("ILUM_OK")])
+        }
+    }
+
     func testInterruptedTruncatedMalformedAndErrorStreamsNeverPersistAnAssistant() async throws {
         let frames = [
             "{\"message\":{\"content\":\"partial\"},\"done\":false}\n",
