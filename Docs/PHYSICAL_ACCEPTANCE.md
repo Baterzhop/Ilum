@@ -16,6 +16,8 @@ bash Scripts/acceptance.sh --guided
 
 Перед запуском закрий усі вже відкриті процеси Ilum. Runner навмисно відмовляється вважати launch smoke успішним, якщо `IlumMac` уже працював до перевірки: інакше старий процес міг би дати хибний PASS новому bundle.
 
+Runner автоматично створює окремий тестовий UUID, застосовує його до обох запусків (source і packaged) та друкує команду для перезапуску з тим самим профілем. Перевір `TEST PROFILE` у заголовку перед вводом даних. Використовуй лише синтетичні файли та питання. Для продовження попереднього тесту явно передай його `ILUM_ACCEPTANCE_PROFILE` UUID.
+
 Runner:
 
 1. фіксує exact Git SHA, macOS та архітектуру машини;
@@ -48,24 +50,26 @@ bash Scripts/acceptance.sh --no-launch
 
 Ilum показує поточний retrieval mode в header:
 
+- `Knowledge retrieval: awaiting search` — runtime щойно перебудовано; доступність dense retrieval ще не перевірена поточним пошуком;
 - `Knowledge retrieval: hybrid` — dense + sparse retrieval доступні;
 - `Knowledge retrieval: sparse fallback` — dense query embedding зламався/недоступний, але Knowledge продовжує працювати через sparse retrieval;
 - `Knowledge retrieval: sparse` — runtime працює без dense layer;
 - `Knowledge retrieval: unavailable` — Knowledge недоступний.
 
-Безпечний physical test fallback не потребує зміни постійної конфігурації. Закрий Ilum і запусти окремий процес із недоступним embedding endpoint:
+Безпечний physical test fallback не потребує зміни постійної конфігурації. Закрий Ilum, встанови `profile` у UUID поточного ізольованого тесту та запусти окремий процес із недоступним embedding endpoint:
 
 ```bash
-ILUM_OLLAMA_EMBED_URL=http://127.0.0.1:1/api/embed bash Scripts/run.sh
+ILUM_ACCEPTANCE_PROFILE="$profile" ILUM_OLLAMA_EMBED_URL=http://127.0.0.1:1/api/embed bash Scripts/run.sh
 ```
 
-Постав питання до вже індексованого PDF. Очікування: header переходить у `Knowledge retrieval: sparse fallback`, але sparse evidence і валідні `[K#]` citations залишаються працездатними. Після тесту закрий цей процес і запускай Ilum нормально.
+Постав питання до вже індексованого PDF. Очікування: header переходить у `Knowledge retrieval: sparse fallback`, але sparse evidence і валідні `[K#]` citations залишаються працездатними. Після тесту закрий цей процес і віднови первинну конфігурацію моделі з тим самим тестовим UUID.
 
 ## Безпечний test model failure
 
 Для перевірки, що Ilum не вигадує fallback-відповідь при відмові chat server, можна тимчасово запустити:
 
 ```bash
+ILUM_ACCEPTANCE_PROFILE="$profile" \
 ILUM_MODEL_URL=http://127.0.0.1:1/v1/chat/completions \
 ILUM_MODEL=acceptance-invalid \
 bash Scripts/run.sh
@@ -167,3 +171,14 @@ On a build containing native Ollama streaming, use the default endpoint or expli
 - Compare elapsed/first-text diagnostics on the same model with short and long chats.
   Delta writes reduce database mutations, but reading/comparing a snapshot and context
   packing remain linear in history size. No target-Mac speedup is claimed by CI.
+
+## Isolated acceptance profile (developer opt-in)
+
+For a machine that already has Ilum data, choose a new UUID and pass `ILUM_ACCEPTANCE_PROFILE` to the application process. The test profile stores databases and registered file bookmarks under `~/Library/Application Support/IlumAcceptance/<uuid>` and uses a separate preferences suite. The normal `Ilum` directory and Ilum-owned preferences are not migrated into that profile. Because this test still uses the real app bundle identity, macOS may persist ordinary system-managed window geometry or recent open-panel location in its usual preferences domain; that is not an Ilum data-profile migration. The separate suite is for application-owned state. A malformed UUID, symlink, or unmarked existing profile fails closed. Use the same UUID for restart checks; use only synthetic documents and conversations.
+
+```bash
+profile="$(uuidgen)"
+ILUM_ACCEPTANCE_PROFILE="$profile" dist/Ilum.app/Contents/MacOS/IlumMac
+```
+
+Confirm the header says `Ilum — TEST PROFILE` before entering test data. Keep the UUID for the complete acceptance session. This opt-in profile does not make a local inspection equivalent to a full guided release PASS; launch and observe the exact proposed release build and complete the physical checklist.

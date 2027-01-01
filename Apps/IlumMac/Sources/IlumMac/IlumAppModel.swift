@@ -16,6 +16,8 @@ final class IlumAppModel: ObservableObject {
     @Published var knowledgeRetrievalDetail: String?
     @Published var lastError: String?
     @Published var pendingApproval: PendingToolApproval?
+    /// A stored action of the active conversation that can only be discarded.
+    @Published private(set) var unavailableAction: UnavailablePendingAction?
     @Published var selectedFiles: [UserFileDescriptor] = []
     @Published var knowledgeDocuments: [KnowledgeDocument] = []
     @Published var lastCitations: [KnowledgeCitation] = []
@@ -29,6 +31,8 @@ final class IlumAppModel: ObservableObject {
     @Published var generationStartedAt: Date?
     @Published private(set) var thinkingMode = OllamaThinkingMode.fast
     @Published private(set) var supportsThinkingControl = false
+    /// The selected model cannot turn reasoning off, so Fast has no effect on it.
+    @Published private(set) var modelAlwaysThinks = false
 
     private var runtime: AgentRuntime?
     private var store: SQLiteConversationStore?
@@ -49,7 +53,10 @@ final class IlumAppModel: ObservableObject {
     @Published private(set) var isRefreshingModels = false
     @Published private(set) var usesOllamaCatalog = false
     @Published private(set) var lastPerformance: GenerationPerformance?
-    private let modelPreferences = ModelPreferences()
+    @Published private(set) var isAcceptanceProfile = false
+    private let dataProfile: IlumDataProfile?
+    private let preferences: UserDefaults?
+    private let modelPreferences: ModelPreferences?
     private var measurementStart: ContinuousClock.Instant?
     private var conversationID: UUID
     private var activeGenerationTask: Task<Void, Never>?
@@ -59,17 +66,31 @@ final class IlumAppModel: ObservableObject {
     }
 
     init() {
-        let defaults = UserDefaults.standard
-        thinkingMode = defaults.string(forKey: "ilum.thinkingMode").flatMap(OllamaThinkingMode.init(rawValue:)) ?? .fast
-        if let stored = defaults.string(forKey: "ilum.activeConversationID"),
-           let parsed = UUID(uuidString: stored) {
-            conversationID = parsed
-        } else {
-            let newID = UUID()
-            conversationID = newID
-            defaults.set(newID.uuidString, forKey: "ilum.activeConversationID")
+        conversationID = UUID()
+        do {
+            guard let applicationSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+                throw IlumDataProfile.ProfileError.unsafeDirectory
+            }
+            let profile = try IlumDataProfile.resolve(environment: ProcessInfo.processInfo.environment, applicationSupport: applicationSupport)
+            let defaults = try profile.makeDefaults()
+            dataProfile = profile
+            preferences = defaults
+            modelPreferences = ModelPreferences(defaults: defaults)
+            isAcceptanceProfile = profile.acceptanceID != nil
+            thinkingMode = defaults.string(forKey: "ilum.thinkingMode").flatMap(OllamaThinkingMode.init(rawValue:)) ?? .fast
+            if let stored = defaults.string(forKey: "ilum.activeConversationID"), let parsed = UUID(uuidString: stored) {
+                conversationID = parsed
+            } else {
+                defaults.set(conversationID.uuidString, forKey: "ilum.activeConversationID")
+            }
+            Task { await bootstrap() }
+        } catch {
+            // Fail closed rather than fall back to the real Ilum preferences/data.
+            dataProfile = nil
+            preferences = nil
+            modelPreferences = nil
+            enterSafeMode("Acceptance profile unavailable: \(error)")
         }
-        Task { await bootstrap() }
     }
 
     func isActiveConversation(_ summary: ConversationSummary) -> Bool {
@@ -121,8 +142,13 @@ final class IlumAppModel: ObservableObject {
                     await refreshConversationList()
                 }
             } catch {
-                status = "Conversation load failed"
+                // The selected conversation is already active: never leave the
+                // previous conversation's messages on screen under its identity.
+                pendingApproval = nil
+                messages = (try? await store?.loadConversation(id: summary.id))?.messages ?? []
                 lastError = String(describing: error)
+                status = "Conversation load failed"
+                await refreshUnavailableAction(runtime: runtime)
             }
         }
     }
@@ -130,7 +156,7 @@ final class IlumAppModel: ObservableObject {
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isSending, !isSafeMode, pendingApproval == nil,
-              let runtime else { return }
+              unavailableAction == nil, let runtime else { return }
         draft = ""
         startGeneration(runtime: runtime, action: .send(text), initialStatus: "Preparing…")
     }
@@ -151,14 +177,20 @@ final class IlumAppModel: ObservableObject {
         startGeneration(runtime: runtime, action: .deny(pendingApproval.id), initialStatus: "Continuing without the action…")
     }
 
+    /// Records a denial for the exact stored action; its tool never runs.
+    func discardUnavailableAction() {
+        guard let unavailableAction, let runtime, !isSending else { return }
+        startGeneration(runtime: runtime, action: .deny(unavailableAction.id), initialStatus: "Continuing without the action…")
+    }
+
     func setThinkingMode(_ mode: OllamaThinkingMode) {
-        guard supportsThinkingControl, !isSending, pendingApproval == nil,
+        guard supportsThinkingControl, !modelAlwaysThinks, !isSending, pendingApproval == nil,
               let store, let fileCatalog else { return }
         let previous = thinkingMode
         thinkingMode = mode
         do {
             try configureRuntime(store: store, broker: fileCatalog)
-            UserDefaults.standard.set(mode.rawValue, forKey: "ilum.thinkingMode")
+            preferences?.set(mode.rawValue, forKey: "ilum.thinkingMode")
         } catch {
             thinkingMode = previous
             lastError = String(describing: error)
@@ -177,7 +209,7 @@ final class IlumAppModel: ObservableObject {
         streamingText = ""
         generationStartedAt = Date()
         measurementStart = .now
-        lastPerformance = GenerationPerformance(model: modelName ?? "unavailable", mode: supportsThinkingControl ? thinkingMode.rawValue : "server default")
+        lastPerformance = GenerationPerformance(model: modelName ?? "unavailable", mode: responseModeLabel)
         status = initialStatus
         let activeID = conversationID
 
@@ -225,6 +257,7 @@ final class IlumAppModel: ObservableObject {
         case .retrievingKnowledge: status = "Searching Knowledge…"
         case .modelStarted:
             pendingApproval = nil
+            unavailableAction = nil
             streamingText = ""
             status = "Waiting for model…"
         case .model(.thinking): status = "Model is thinking…"
@@ -389,25 +422,32 @@ final class IlumAppModel: ObservableObject {
         lastError = String(describing: error)
         lastCitations = []
         status = "Runtime error"
-        if let restored = try? await runtime.loadConversation(id: conversationID) {
-            messages = restored.messages
+        if let stored = try? await store?.loadConversation(id: conversationID) {
+            messages = stored.messages
         }
         pendingApproval = try? await runtime.restorePendingPermission(conversationID: conversationID)
         if let pendingApproval { messages = pendingApproval.conversation.messages }
+        await refreshUnavailableAction(runtime: runtime)
         await refreshKnowledgeRetrievalStatus()
         await refreshConversationList()
     }
 
+    private func refreshUnavailableAction(runtime: AgentRuntime) async {
+        unavailableAction = try? await runtime.unavailablePendingAction(conversationID: conversationID)
+        if unavailableAction != nil { status = "Pending action unavailable — discard it to continue" }
+    }
+
     private func bootstrap() async {
-        guard let applicationSupport = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first else {
-            enterSafeMode("Application Support directory is unavailable.")
+        // Block sends and runtime reconfiguration until startup finishes: model
+        // discovery awaits the network after the stores are already available.
+        isSending = true
+        defer { isSending = false }
+        guard let dataProfile else {
+            enterSafeMode("Application Support directory or acceptance profile is unavailable.")
             return
         }
 
-        let root = applicationSupport.appendingPathComponent("Ilum", isDirectory: true)
+        let root = dataProfile.storageDirectory
         let databaseURL = root.appendingPathComponent("ilum.sqlite3")
 
         switch StorageBootstrap.openSQLite(at: databaseURL) {
@@ -483,17 +523,34 @@ final class IlumAppModel: ObservableObject {
 
             do {
                 try configureRuntime(store: openedStore, broker: broker)
+                var restoreFailed = false
                 if let runtime {
-                    if let restored = try await runtime.loadConversation(id: conversationID) {
-                        messages = restored.messages
-                    }
-                    if let pending = try await runtime.restorePendingPermission(conversationID: conversationID) {
-                        pendingApproval = pending
-                        messages = pending.conversation.messages
+                    do {
+                        if let restored = try await runtime.loadConversation(id: conversationID) {
+                            messages = restored.messages
+                        }
+                        if let pending = try await runtime.restorePendingPermission(conversationID: conversationID) {
+                            pendingApproval = pending
+                            messages = pending.conversation.messages
+                        }
+                    } catch let error as SQLiteStoreError {
+                        throw error
+                    } catch {
+                        // One unrestorable pending action (for example its tool or
+                        // file is no longer available) blocks only its own
+                        // conversation, where the user can discard it.
+                        restoreFailed = true
+                        messages = try await openedStore.loadConversation(id: conversationID)?.messages ?? []
+                        lastError = "The pending action in this conversation could not be restored: \(error)"
+                        await refreshUnavailableAction(runtime: runtime)
                     }
                 }
                 await refreshConversationList()
-                if pendingApproval != nil {
+                if unavailableAction != nil {
+                    status = "Pending action unavailable — discard it to continue"
+                } else if restoreFailed {
+                    status = "Pending action unavailable — start a new chat"
+                } else if pendingApproval != nil {
                     status = "Permission required — restored"
                 } else {
                     status = fileCatalog == nil ? "Ready — file access disabled" : "Ready"
@@ -516,8 +573,12 @@ final class IlumAppModel: ObservableObject {
         usesOllamaCatalog = supportsThinkingControl || modelEndpoint.port == 11434 || environment["ILUM_OLLAMA_TAGS_URL"] != nil
         if let selection = OllamaModelCatalog.selectChatModel(from: [], configuredName: environment["ILUM_MODEL"]) {
             modelName = selection.name
-            modelStatus = "Model: \(selection.name) — set by ILUM_MODEL"
             modelSelectionLocked = true
+            if supportsThinkingControl {
+                // Best effort: an explicitly configured model is used even if it cannot be inspected.
+                modelAlwaysThinks = (try? await modelCatalog().alwaysThinks(selection.name)) ?? false
+            }
+            modelStatus = "Model: \(selection.name) — set by ILUM_MODEL" + alwaysThinksNote
             return
         }
         if !usesOllamaCatalog {
@@ -537,25 +598,40 @@ final class IlumAppModel: ObservableObject {
         }
     }
 
-    private func loadModelCandidates() async throws -> [LocalModelDescriptor] {
+    private var responseModeLabel: String {
+        guard supportsThinkingControl else { return "server default" }
+        return modelAlwaysThinks ? "thinking (always on)" : thinkingMode.rawValue
+    }
+
+    private var alwaysThinksNote: String {
+        modelAlwaysThinks ? " · always reasons, Fast has no effect" : ""
+    }
+
+    private func modelCatalog() -> OllamaModelCatalog {
         var catalogURL = URLComponents(url: modelEndpoint, resolvingAgainstBaseURL: false)
         catalogURL?.path = "/api/tags"
         catalogURL?.query = nil
         catalogURL?.fragment = nil
         let override = ProcessInfo.processInfo.environment["ILUM_OLLAMA_TAGS_URL"].flatMap(URL.init(string:))
-        let installed = try await OllamaModelCatalog(endpoint: override ?? catalogURL?.url).toolCapableModels()
+        return OllamaModelCatalog(endpoint: override ?? catalogURL?.url)
+    }
+
+    private func loadModelCandidates() async throws -> [LocalModelDescriptor] {
+        let installed = try await modelCatalog().toolCapableModels()
         return OllamaModelCatalog.chatCandidates(from: installed)
     }
 
     private func applyModelSelection(_ candidates: [LocalModelDescriptor]) {
         availableChatModels = candidates
-        let savedName = modelPreferences.model(for: modelEndpoint)
+        let savedName = modelPreferences?.model(for: modelEndpoint)
         if let selection = OllamaModelCatalog.selectChatModel(from: candidates, savedName: savedName) {
             modelName = selection.name
+            modelAlwaysThinks = candidates.first { $0.name == selection.name }?.alwaysThinks ?? false
             let reason = selection.source == .saved ? "your selection" : (savedName == nil ? "automatic · smaller model first" : "saved model missing · automatic selection")
-            modelStatus = "Model: \(selection.name) — \(reason)"
+            modelStatus = "Model: \(selection.name) — \(reason)" + alwaysThinksNote
         } else {
             modelName = nil
+            modelAlwaysThinks = false
             modelStatus = "No model with chat + tools — install one or set ILUM_MODEL"
         }
     }
@@ -566,15 +642,18 @@ final class IlumAppModel: ObservableObject {
               availableChatModels.contains(where: { $0.name == name }),
               let store, let fileCatalog else { return }
         let previous = modelName
+        let previousAlwaysThinks = modelAlwaysThinks
         modelName = name
+        modelAlwaysThinks = availableChatModels.first { $0.name == name }?.alwaysThinks ?? false
         do {
             try configureRuntime(store: store, broker: fileCatalog)
-            modelPreferences.setModel(name, for: modelEndpoint)
-            modelStatus = "Model: \(name) — your selection"
+            modelPreferences?.setModel(name, for: modelEndpoint)
+            modelStatus = "Model: \(name) — your selection" + alwaysThinksNote
             lastError = nil
             lastPerformance = nil
         } catch {
             modelName = previous
+            modelAlwaysThinks = previousAlwaysThinks
             lastError = String(describing: error)
         }
     }
@@ -592,11 +671,13 @@ final class IlumAppModel: ObservableObject {
                 let candidates = try await loadModelCandidates()
                 let previousName = modelName
                 let previousStatus = modelStatus
+                let previousAlwaysThinks = modelAlwaysThinks
                 let previousCandidates = availableChatModels
                 applyModelSelection(candidates)
                 do { try configureRuntime(store: store, broker: fileCatalog) }
                 catch {
                     modelName = previousName; modelStatus = previousStatus; availableChatModels = previousCandidates
+                    modelAlwaysThinks = previousAlwaysThinks
                     throw error
                 }
                 lastPerformance = nil
@@ -664,7 +745,9 @@ final class IlumAppModel: ObservableObject {
                 embeddings: OllamaEmbeddingProvider(timeout: 3)
             )
             hybridRetriever = hybrid
-            knowledgeRetrievalStatus = "Knowledge retrieval: hybrid"
+            // The configured retriever may have no dense vectors or an offline
+            // embedding endpoint. A newly created instance has not searched yet.
+            knowledgeRetrievalStatus = "Knowledge retrieval: awaiting search"
             knowledgeRetrievalDetail = nil
             contextProvider = KnowledgeModelContextProvider(retriever: hybrid)
         } else if let knowledgeStore {
@@ -685,7 +768,8 @@ final class IlumAppModel: ObservableObject {
             if supportsThinkingControl {
                 provider = OllamaChatProvider(
                     endpoint: modelEndpoint, model: modelName,
-                    thinkingMode: thinkingMode, systemPrompt: makeSystemPrompt()
+                    thinkingMode: thinkingMode, modelAlwaysThinks: modelAlwaysThinks,
+                    systemPrompt: makeSystemPrompt()
                 )
             } else {
                 provider = OpenAICompatibleProvider(
@@ -703,7 +787,8 @@ final class IlumAppModel: ObservableObject {
             contextProvider: contextProvider,
             pendingExecutionStore: store
         )
-        pendingApproval = nil
+        // Keep pendingApproval: indexing can finish while a turn is waiting for a
+        // decision, and the new runtime reloads that action from durable storage.
     }
 
     private func refreshKnowledgeRetrievalStatus() async {
@@ -764,7 +849,8 @@ final class IlumAppModel: ObservableObject {
 
     private func activateConversation(_ id: UUID) {
         conversationID = id
-        UserDefaults.standard.set(id.uuidString, forKey: "ilum.activeConversationID")
+        unavailableAction = nil
+        preferences?.set(id.uuidString, forKey: "ilum.activeConversationID")
     }
 
     private func refreshConversationList() async {
@@ -781,6 +867,7 @@ final class IlumAppModel: ObservableObject {
         activeGenerationTask = nil
         runtime = nil
         pendingApproval = nil
+        unavailableAction = nil
         knowledgeEngine = nil
         hybridRetriever = nil
         memoryStore = nil

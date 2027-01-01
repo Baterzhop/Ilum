@@ -28,6 +28,33 @@ public struct UserFileTextRead: Equatable, Sendable {
     }
 }
 
+/// Decodes a bounded UTF-8 read. `data` may hold more than `maxBytes` bytes to
+/// signal that the file continues. A byte limit can split a multi-byte character,
+/// so an incomplete trailing sequence is dropped; invalid text still fails.
+public enum BoundedUTF8 {
+    public static func decode(_ data: Data, maxBytes: Int) throws -> (content: String, byteCount: Int, truncated: Bool) {
+        guard data.count > maxBytes else {
+            guard let content = String(data: data, encoding: .utf8) else { throw UserFileAccessError.notUTF8 }
+            return (content, data.count, false)
+        }
+        var bytes = Array(data.prefix(maxBytes))
+        var lead = bytes.count - 1
+        while lead >= 0, bytes.count - lead < 4, bytes[lead] & 0xC0 == 0x80 { lead -= 1 }
+        if lead >= 0 {
+            let length: Int
+            switch bytes[lead] {
+            case 0xC2...0xDF: length = 2
+            case 0xE0...0xEF: length = 3
+            case 0xF0...0xF4: length = 4
+            default: length = 1
+            }
+            if bytes.count - lead < length { bytes.removeSubrange(lead...) }
+        }
+        guard let content = String(data: Data(bytes), encoding: .utf8) else { throw UserFileAccessError.notUTF8 }
+        return (content, bytes.count, true)
+    }
+}
+
 public protocol UserFileAccessBroker: Sendable {
     func descriptor(for id: UserFileResourceID) throws -> UserFileDescriptor
     func readText(resourceID: UserFileResourceID, maxBytes: Int) async throws -> UserFileTextRead

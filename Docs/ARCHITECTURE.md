@@ -35,7 +35,7 @@ Progress callbacks are scoped to each send/approve/deny invocation. They expose 
 
 Native tool-call assistant content/thinking is retained as optional provider context in ToolCall and ToolHistoryEvent so a resumed tool turn can reconstruct the native assistant/tool exchange after restart. Old payloads decode without these optional fields. This context does not grant authority and is not duplicated into the tool-result message. Ordinary final-answer reasoning is not persisted.
 
-Fast sends `think: false`; Thinking sends `true`; Model default omits it. GPT-OSS uses `low`/`high`. Custom OpenAI-compatible endpoints retain their buffered protocol. There is no automatic protocol fallback or replay on a failed stream.
+Fast sends `think: false`; Thinking sends `true`; Model default omits it. Some builds always reason (Ollama's `qwen3:4b` tag is one): with `think: false` Ollama returns their reasoning as answer text. Discovery detects them from `/api/show` (`thinking.values`, otherwise a template that opens `<think>` without reading the setting), always sends `true` so reasoning stays separate, and shows that Fast is unavailable. GPT-OSS uses `low`/`high`. Custom OpenAI-compatible endpoints retain their buffered protocol. There is no automatic protocol fallback or replay on a failed stream.
 
 ## Model choice and performance diagnostics
 

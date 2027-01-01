@@ -103,9 +103,33 @@ fi
 printf 'INFO  Chat endpoint: %s\n' "$CHAT_URL"
 
 if [[ "$CHAT_SMOKE" -eq 1 ]]; then
-  PAYLOAD="$(python3 - "$MODEL" "$CHAT_URL" "${ILUM_OUTPUT_TOKENS:-1024}" <<'PY'
-import json, sys
-from urllib.parse import urlparse
+  PAYLOAD="$(python3 - "$MODEL" "$CHAT_URL" "${ILUM_OUTPUT_TOKENS:-1024}" "$TAGS_URL" <<'PY'
+import json, re, sys
+from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.request import Request, urlopen
+
+def always_thinks(model):
+    # Keep in step with ModelMetadata.alwaysThinks in LocalModelCatalog.swift.
+    url = urlunsplit(urlsplit(sys.argv[4])._replace(path='/api/show'))
+    try:
+        request = Request(url, data=json.dumps({'model': model}).encode(), headers={'Content-Type': 'application/json'})
+        with urlopen(request, timeout=5) as response:
+            info = json.load(response)
+        thinking = info.get('thinking')
+        values = (thinking.get('values') if isinstance(thinking, dict) else None) or []
+        if any(value is False for value in values):
+            return False
+        if any(value is True for value in values):
+            return True
+        template = info.get('template') or ''
+        opens_generation_thinking = ('<|im_start|>assistant\n<think>' in template
+                                     or '<|im_start|>assistant\\n<think>' in template)
+        return ('thinking' in (info.get('capabilities') or []) and not info.get('renderer')
+                and opens_generation_thinking and 'enable_thinking' not in template
+                and not re.search(r'\.Think(?![A-Za-z0-9_])', template))
+    except Exception:
+        return False
+
 payload = {
     'model': sys.argv[1],
     'messages': [{'role': 'user', 'content': 'Reply with exactly ILUM_OK'}],
@@ -114,7 +138,11 @@ payload = {
 limit = max(1, int(sys.argv[3]))
 if urlparse(sys.argv[2]).path == '/api/chat':
     family = sys.argv[1].lower().split('/')[-1].split(':')[0]
-    payload['think'] = 'low' if family.startswith('gpt-oss') else False
+    if always_thinks(sys.argv[1]):
+        payload['think'] = True
+        print('INFO  This model always reasons before answering; Fast mode has no effect on it.', file=sys.stderr)
+    else:
+        payload['think'] = 'low' if family.startswith('gpt-oss') else False
     payload['options'] = {'num_predict': limit}
 else:
     payload['max_tokens'] = limit

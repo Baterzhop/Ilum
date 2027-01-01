@@ -6,10 +6,14 @@ import FoundationNetworking
 public struct LocalModelDescriptor: Codable, Equatable, Hashable, Sendable {
     public let name: String
     public let sizeBytes: Int64?
+    /// The model reasons before every answer and cannot be asked not to.
+    /// nil means the model was not inspected.
+    public let alwaysThinks: Bool?
 
-    public init(name: String, sizeBytes: Int64? = nil) {
+    public init(name: String, sizeBytes: Int64? = nil, alwaysThinks: Bool? = nil) {
         self.name = name
         self.sizeBytes = sizeBytes
+        self.alwaysThinks = alwaysThinks
     }
 }
 
@@ -88,30 +92,38 @@ public struct OllamaModelCatalog: LocalModelCatalog, Sendable {
         for start in stride(from: 0, to: candidates.count, by: 3) {
             try Task.checkCancellation()
             let batch = Array(candidates[start..<min(start + 3, candidates.count)])
-            let results = try await withThrowingTaskGroup(of: (LocalModelDescriptor, Bool?).self) { group in
+            let results = try await withThrowingTaskGroup(of: (LocalModelDescriptor, ModelMetadata?).self) { group in
                 for model in batch {
                     group.addTask {
-                        do { return (model, try await supportsTools(model.name)) }
+                        do { return (model, try await metadata(for: model.name)) }
                         catch {
                             if error is CancellationError || Task.isCancelled { throw CancellationError() }
                             return (model, nil)
                         }
                     }
                 }
-                var values: [(LocalModelDescriptor, Bool?)] = []
+                var values: [(LocalModelDescriptor, ModelMetadata?)] = []
                 for try await value in group { values.append(value) }
                 return values
             }
-            for (model, supported) in results {
-                if supported == true { verified.append(model) }
-                if supported == nil { probeFailures += 1 }
+            for (model, metadata) in results {
+                guard let metadata else { probeFailures += 1; continue }
+                guard metadata.supportsChatWithTools else { continue }
+                verified.append(LocalModelDescriptor(
+                    name: model.name, sizeBytes: model.sizeBytes, alwaysThinks: metadata.alwaysThinks
+                ))
             }
         }
         if verified.isEmpty && probeFailures > 0 { throw LocalModelCatalogError.capabilitiesUnavailable }
         return Self.chatCandidates(from: verified)
     }
 
-    private func supportsTools(_ model: String) async throws -> Bool {
+    /// For a model chosen without discovery, such as an explicit ILUM_MODEL.
+    public func alwaysThinks(_ model: String) async throws -> Bool {
+        try await metadata(for: model).alwaysThinks
+    }
+
+    private func metadata(for model: String) async throws -> ModelMetadata {
         guard var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { throw LocalModelCatalogError.invalidResponse }
         parts.path = "/api/show"
         guard let url = parts.url else { throw LocalModelCatalogError.invalidResponse }
@@ -122,10 +134,10 @@ public struct OllamaModelCatalog: LocalModelCatalog, Sendable {
         request.httpBody = try JSONEncoder().encode(["model": model])
         let response = try await transport.send(request)
         guard (200..<300).contains(response.statusCode),
-              let metadata = try? JSONDecoder().decode(CapabilitiesResponse.self, from: response.data) else {
+              let metadata = try? JSONDecoder().decode(ModelMetadata.self, from: response.data) else {
             throw LocalModelCatalogError.capabilitiesUnavailable
         }
-        return metadata.capabilities.contains("completion") && metadata.capabilities.contains("tools")
+        return metadata
     }
 
     /// Prefer a smaller known download size for interactive use. File size is
@@ -231,4 +243,57 @@ private struct RawModel: Decodable {
     let size: Int64?
 }
 
-private struct CapabilitiesResponse: Decodable { let capabilities: [String] }
+private struct ModelMetadata: Decodable, Sendable {
+    let capabilities: [String]
+    let template: String?
+    let renderer: String?
+    let thinkingValues: [JSONValue]?
+
+    private enum CodingKeys: String, CodingKey { case capabilities, template, renderer, thinking }
+    private struct Thinking: Decodable { let values: [JSONValue]? }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        capabilities = try container.decode([String].self, forKey: .capabilities)
+        // Optional diagnostics must not hide an otherwise usable model.
+        template = try? container.decode(String.self, forKey: .template)
+        renderer = try? container.decode(String.self, forKey: .renderer)
+        thinkingValues = (try? container.decode(Thinking.self, forKey: .thinking))?.values
+    }
+
+    var supportsChatWithTools: Bool {
+        capabilities.contains("completion") && capabilities.contains("tools")
+    }
+
+    var alwaysThinks: Bool {
+        if let thinkingValues {
+            if thinkingValues.contains(.bool(false)) { return false }
+            if thinkingValues.contains(.bool(true)) { return true }
+        }
+        return templateForcesThinking
+    }
+
+    /// Thinking-only builds (for example the one Ollama serves as `qwen3:4b`) open
+    /// a `<think>` block in the prompt and never read the request's think setting.
+    private var templateForcesThinking: Bool {
+        guard capabilities.contains("thinking"), (renderer ?? "").isEmpty,
+              let template else { return false }
+        // A tag inside assistant-history rendering is not evidence that the
+        // next generation starts in thinking mode. Instruct 2507 uses exactly
+        // that history format. Require the literal Qwen generation prefix.
+        let opensGenerationThinking = template.contains("<|im_start|>assistant\n<think>")
+            || template.contains("<|im_start|>assistant\\n<think>")
+        return opensGenerationThinking && !Self.readsThinkSetting(template)
+    }
+
+    private static func readsThinkSetting(_ template: String) -> Bool {
+        if template.contains("enable_thinking") { return true }
+        // `.Think` is the request setting; `.Thinking` is a message's reasoning text.
+        var rest = template[...]
+        while let match = rest.range(of: ".Think") {
+            rest = rest[match.upperBound...]
+            guard let next = rest.first, next.isLetter || next.isNumber || next == "_" else { return true }
+        }
+        return false
+    }
+}

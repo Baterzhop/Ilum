@@ -160,3 +160,7 @@ A guided runner ellenőrzi a machine/model/build/signature/launch gate-eket, maj
 ## Fejlesztési elv
 
 Az Ilum többé nem `V5`, `V6`, `NewCore`, `MetaCore` vagy új párhuzamos prototípus létrehozásával fejlődik. Egy repository, egy architektúra és egy integration line van. Új capability csak egyértelmű kontraktus, permission policy, regression test és release gate mellett kerülhet a termékbe.
+
+## Licenc
+
+Az Ilum eredeti szoftvere és dokumentációja a [MIT licenc](../LICENSE) alapján érhető el. A külső anyagokra és függőségekre saját feltételeik vonatkoznak; lásd a [harmadik féltől származó anyagokra vonatkozó tájékoztatót](../THIRD_PARTY_NOTICES.md).

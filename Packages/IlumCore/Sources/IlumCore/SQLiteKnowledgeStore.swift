@@ -312,7 +312,7 @@ public actor SQLiteKnowledgeStore: MutableKnowledgeStore, KnowledgeRetriever {
             throw KnowledgeRetrievalError.invalidMaxHits
         }
 
-        let terms = Array(Set(LexicalKnowledgeRetriever.tokenize(query))).sorted()
+        let terms = LexicalKnowledgeRetriever.queryTerms(query)
         guard !terms.isEmpty else { return [] }
         guard ftsAvailable else {
             return try await LexicalKnowledgeRetriever(store: self)
